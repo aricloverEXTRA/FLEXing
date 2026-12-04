@@ -19,7 +19,18 @@
 - (void)_addStatusBarIfNeeded {
 	%orig;
 
-	UIView *statusBar = [self valueForKey:@"_statusBar"];
+	UIView *statusBar = nil;
+	@try {
+		statusBar = [self valueForKey:@"_statusBar"];
+	} @catch (__unused NSException *exception) {}
+
+	if (![statusBar isKindOfClass:[UIView class]]) {
+		return;
+	}
+	if (![self respondsToSelector:NSSelectorFromString(@"_statusBarTapped:type:")]) {
+		return;
+	}
+
 	[statusBar addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
         initWithTarget:self action:@selector(flexGestureHandler:)
     ]];

@@ -1,6 +1,6 @@
 [submodule "libflex/FLEX"]
 	path = libflex/FLEX
-	url = https://github.com/FLEXTool/FLEX
+	url = https://github.com/aricloverEXTRA/FLEX
 	branch = master
 
 [submodule "libreflex/Reflex"]

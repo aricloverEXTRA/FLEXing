@@ -8,6 +8,7 @@
 
 
 #import "Interfaces.h"
+#import <objc/message.h>
 #import <rootless.h>
 #import <HBLog.h>
 
@@ -27,6 +28,31 @@ static NSHashTable *windowsWithGestures = nil;
 static id (*FLXGetManager)();
 static SEL (*FLXRevealSEL)();
 static Class (*FLXWindowClass)();
+
+/// Installs the in-app 3-finger long press on a window exactly once.
+static void FLEXInstallGestureOnWindow(UIWindow *window) {
+    if (!initialized || !window || !manager || !show) {
+        return;
+    }
+    if ([windowsWithGestures containsObject:window]) {
+        return;
+    }
+    if ([window isKindOfClass:FLXWindowClass()]) {
+        return;
+    }
+    if ([window isKindOfClass:[UIStatusBarWindow class]]) {
+        return;
+    }
+
+    [windowsWithGestures addObject:window];
+
+    // Add 3-finger long-press gesture for apps without a status bar
+    UILongPressGestureRecognizer *tap = [[UILongPressGestureRecognizer alloc] initWithTarget:manager action:show];
+    tap.minimumPressDuration = .5;
+    tap.numberOfTouchesRequired = 3;
+
+    [window addGestureRecognizer:tap];
+}
 
 /// This isn't perfect, but works for most cases as intended
 inline bool isLikelyUIProcess() {
@@ -126,23 +152,13 @@ inline BOOL flexAlreadyLoaded() {
 - (void)becomeKeyWindow {
     %orig;
 
-    if (!initialized) {
-        return;
-    }
+    FLEXInstallGestureOnWindow(self);
+}
 
-    BOOL needsGesture = ![windowsWithGestures containsObject:self];
-    BOOL isFLEXWindow = [self isKindOfClass:FLXWindowClass()];
-    BOOL isStatusBar  = [self isKindOfClass:[UIStatusBarWindow class]];
-    if (needsGesture && !isFLEXWindow && !isStatusBar) {
-        [windowsWithGestures addObject:self];
+- (void)makeKeyAndVisible {
+    %orig;
 
-        // Add 3-finger long-press gesture for apps without a status bar
-        UILongPressGestureRecognizer *tap = [[UILongPressGestureRecognizer alloc] initWithTarget:manager action:show];
-        tap.minimumPressDuration = .5;
-        tap.numberOfTouchesRequired = 3;
-
-        [self addGestureRecognizer:tap];
-    }
+    FLEXInstallGestureOnWindow(self);
 }
 %end
 
@@ -168,20 +184,50 @@ inline BOOL flexAlreadyLoaded() {
 %hook _UISheetPresentationController
 - (id)initWithPresentedViewController:(id)present presentingViewController:(id)presenter {
     self = %orig;
-    if ([present isKindOfClass:%c(FLEXNavigationController)]) {
-        // Enable half height sheet
-        if ([self respondsToSelector:@selector(_presentsAtStandardHalfHeight)]) {
-            self._presentsAtStandardHalfHeight = YES;
-        } else {
-            self._detents = @[[%c(_UISheetDetent) _mediumDetent], [%c(_UISheetDetent) _largeDetent]];
-        }
-        // Start fullscreen, 0 for half height
-        self._indexOfCurrentDetent = 1;
-        // Don't expand unless dragged up
-        self._prefersScrollingExpandsToLargerDetentWhenScrolledToEdge = NO;
-        // Don't dim first detent
-        self._indexOfLastUndimmedDetent = 1;
+    if (![present isKindOfClass:%c(FLEXNavigationController)]) {
+        return self;
     }
+
+    // iOS 15+ has the public UISheetPresentationController API, which
+    // FLEXNavigationController already configures in -viewWillAppear:.
+    // iOS 16/17/18/26 and later removed or changed several of the old
+    // private sheet ivars, so never call them on those versions.
+    if (@available(iOS 15.0, *)) {
+        return self;
+    }
+
+    // Legacy fallback for iOS 13/14. Every private access is guarded so a
+    // missing selector can never turn "open FLEX" into an unrecognized
+    // selector crash.
+    @try {
+        SEL setHalfHeight = NSSelectorFromString(@"_setPresentsAtStandardHalfHeight:");
+        if ([self respondsToSelector:setHalfHeight]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, setHalfHeight, YES);
+        } else {
+            SEL setDetents = NSSelectorFromString(@"_setDetents:");
+            Class detentClass = NSClassFromString(@"_UISheetDetent");
+            id medium = [detentClass performSelector:NSSelectorFromString(@"_mediumDetent")];
+            id large = [detentClass performSelector:NSSelectorFromString(@"_largeDetent")];
+            if ([self respondsToSelector:setDetents] && medium && large) {
+                ((void (*)(id, SEL, NSArray *))objc_msgSend)(self, setDetents, @[medium, large]);
+            }
+        }
+
+        SEL setIndex = NSSelectorFromString(@"_setIndexOfCurrentDetent:");
+        if ([self respondsToSelector:setIndex]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(self, setIndex, 1);
+        }
+
+        SEL setExpand = NSSelectorFromString(@"_setPrefersScrollingExpandsToLargerDetentWhenScrolledToEdge:");
+        if ([self respondsToSelector:setExpand]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, setExpand, NO);
+        }
+
+        SEL setLastUndimmed = NSSelectorFromString(@"_setIndexOfLastUndimmedDetent:");
+        if ([self respondsToSelector:setLastUndimmed]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(self, setLastUndimmed, 1);
+        }
+    } @catch (__unused NSException *exception) {}
     
     return self;
 }
